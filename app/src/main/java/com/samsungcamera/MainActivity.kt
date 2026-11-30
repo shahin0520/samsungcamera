@@ -1,5 +1,5 @@
 package com.samsungcamera
-import android.app.AlertDialog
+
 import android.Manifest
 import android.content.ContentValues
 import android.content.pm.PackageManager
@@ -8,63 +8,386 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.provider.MediaStore
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
-import android.widget.*
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.*
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.MeteringPoint
+import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity() {
- private lateinit var preview: PreviewView
- private lateinit var zoomText: TextView
- private lateinit var imageCapture: ImageCapture
- private var camera: Camera? = null
- private var zoom = 1f
- private var facing = CameraSelector.LENS_FACING_BACK
- private var torch = false
- private val executor = Executors.newSingleThreadExecutor()
- private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { if(it) startCamera() else Toast.makeText(this,"Camera permission required",Toast.LENGTH_LONG).show() }
- override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); window.statusBarColor=Color.BLACK; window.navigationBarColor=Color.BLACK; createUi(); if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) startCamera() else permission.launch(Manifest.permission.CAMERA) }
- private fun dp(n:Int)= (n*resources.displayMetrics.density).toInt()
- private fun text(s:String,size:Float,color:Int=Color.WHITE)=TextView(this).apply{text=s;textSize=size;setTextColor(color);gravity=Gravity.CENTER;includeFontPadding=false}
- private fun round(color:Int,stroke:Int=0)=GradientDrawable().apply{shape=GradientDrawable.RECTANGLE;cornerRadius=dp(28).toFloat();setColor(color);if(stroke!=0)setStroke(dp(1),stroke)}
- private fun createUi(){
-  val root=LinearLayout(this).apply{orientation=1;setBackgroundColor(Color.BLACK)}
-  val top=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(18),dp(4),dp(18),dp(4))}
-  val flash=text(if(torch)"⚡" else "ϟ",25f);flash.setOnClickListener{torch=!torch;camera?.cameraControl?.enableTorch(torch&&facing==CameraSelector.LENS_FACING_BACK);flash.text=if(torch)"⚡" else "ϟ"}
-  top.addView(flash,LinearLayout.LayoutParams(dp(48),dp(48)));top.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
-  val setting=text("⚙",24f);setting.setOnClickListener{AlertDialog.Builder(this).setTitle("Camera settings").setItems(arrayOf("Photo quality: High","Save location","About")){_,i->Toast.makeText(this,if(i==0)"CameraX maximum-quality capture" else if(i==1)"Pictures/SamsungCamera" else "Samsung Camera • CameraX edition",Toast.LENGTH_SHORT).show()}.show()}
-  top.addView(setting,LinearLayout.LayoutParams(dp(48),dp(48)));root.addView(top,LinearLayout.LayoutParams(-1,dp(54)))
-  val frame=FrameLayout(this);preview=PreviewView(this).apply{scaleType=PreviewView.ScaleType.FILL_CENTER;implementationMode=PreviewView.ImplementationMode.COMPATIBLE};frame.addView(preview,FrameLayout.LayoutParams(-1,-1))
-  val zooms=LinearLayout(this).apply{gravity=Gravity.CENTER;setPadding(dp(6),dp(6),dp(6),dp(6));background=round(0x77000000.toInt())}
-  zoomText=text("1.0×",13f)
-  listOf(0.5f,1f,2f,5f).forEach{z->val s=if(z==0.5f)"0.5×" else z.toInt().toString()+"×";val v=text(s,14f,if(z==1f)Color.BLACK else Color.WHITE);v.setPadding(dp(14),dp(9),dp(14),dp(9));v.background=round(if(z==1f)Color.WHITE else 0x55333333.toInt(),if(z==1f)0 else 0x55FFFFFF.toInt());v.setOnClickListener{setZoom(z)};zooms.addView(v,LinearLayout.LayoutParams(-2,-2).apply{marginStart=dp(3);marginEnd=dp(3)})}
-  frame.addView(zooms,FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply{bottomMargin=dp(18)})
-  val switch=text("↻",26f);switch.background=GradientDrawable().apply{shape=GradientDrawable.OVAL;setColor(0x77000000.toInt())};switch.setOnClickListener{facing=if(facing==CameraSelector.LENS_FACING_BACK)CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK;startCamera()}
-  frame.addView(switch,FrameLayout.LayoutParams(dp(52),dp(52),Gravity.END or Gravity.CENTER_VERTICAL).apply{marginEnd=dp(15)})
-  root.addView(frame,LinearLayout.LayoutParams(-1,0,1f))
-  val bottom=LinearLayout(this).apply{orientation=1;setPadding(dp(8),dp(8),dp(8),dp(14));setBackgroundColor(Color.BLACK)}
-  val modes=LinearLayout(this).apply{gravity=Gravity.CENTER;setPadding(0,dp(6),0,dp(14))}
-  listOf("PORTRAIT","PHOTO","VIDEO").forEach{m->val v=text(m,13f,if(m=="PHOTO")0xFFFFD54F.toInt() else 0xFFCCCCCC.toInt());v.setPadding(dp(15),dp(8),dp(15),dp(8));v.setOnClickListener{if(m!="PHOTO")Toast.makeText(this@MainActivity,""+m+" mode coming in a future update",Toast.LENGTH_SHORT).show()};modes.addView(v)}
-  bottom.addView(modes)
-  val actions=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(16),0,dp(16),0)}
-  val gallery=text("▧",26f);gallery.background=GradientDrawable().apply{shape=GradientDrawable.RECTANGLE;cornerRadius=dp(8).toFloat();setColor(0xFF292929.toInt());setStroke(dp(1),0xFF777777.toInt())};gallery.setOnClickListener{try{startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,"image/*"))}catch(_:Exception){Toast.makeText(this@MainActivity,"Gallery unavailable",Toast.LENGTH_SHORT).show()}}
-  actions.addView(gallery,LinearLayout.LayoutParams(dp(50),dp(50)));actions.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
-  val shutter=FrameLayout(this).apply{background=GradientDrawable().apply{shape=GradientDrawable.OVAL;setColor(Color.TRANSPARENT);setStroke(dp(4),Color.WHITE)};setPadding(dp(5),dp(5),dp(5),dp(5))}
-  val inner=View(this).apply{background=GradientDrawable().apply{shape=GradientDrawable.OVAL;setColor(Color.WHITE)}};shutter.addView(inner,FrameLayout.LayoutParams(-1,-1));shutter.setOnClickListener{takePhoto()};actions.addView(shutter,LinearLayout.LayoutParams(dp(76),dp(76)))
-  actions.addView(View(this),LinearLayout.LayoutParams(0,1,1f));val flip=text("↻",26f);flip.background=GradientDrawable().apply{shape=GradientDrawable.OVAL;setColor(0xFF292929.toInt())};flip.setOnClickListener{facing=if(facing==CameraSelector.LENS_FACING_BACK)CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK;startCamera()};actions.addView(flip,LinearLayout.LayoutParams(dp(50),dp(50)))
-  bottom.addView(actions);bottom.addView(text("Samsung Camera",11f,0xFF777777.toInt()).apply{setPadding(0,dp(8),0,0)});root.addView(bottom,LinearLayout.LayoutParams(-1,-2));setContentView(root)
-  val detector=ScaleGestureDetector(this,object:ScaleGestureDetector.SimpleOnScaleGestureListener(){override fun onScale(d:ScaleGestureDetector):Boolean{setZoom((zoom*d.scaleFactor).coerceIn(0.5f,5f));return true}});preview.setOnTouchListener{_,e->detector.onTouchEvent(e);true}
- }
- private fun setZoom(v:Float){val max=camera?.cameraInfo?.zoomState?.value?.maxZoomRatio?:5f;zoom=v.coerceIn(0.5f,minOf(5f,max));camera?.cameraControl?.setZoomRatio(zoom);zoomText.text=String.format(Locale.US,"%.1f×",zoom)}
- private fun startCamera(){val f=ProcessCameraProvider.getInstance(this);f.addListener({val p=f.get();val pv=Preview.Builder().build().also{it.setSurfaceProvider(preview.surfaceProvider)};imageCapture=ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).build();try{p.unbindAll();camera=p.bindToLifecycle(this,CameraSelector.Builder().requireLensFacing(facing).build(),pv,imageCapture);camera?.cameraControl?.enableTorch(torch&&facing==CameraSelector.LENS_FACING_BACK);setZoom(zoom)}catch(e:Exception){Toast.makeText(this,"Camera error: "+e.message,Toast.LENGTH_LONG).show()}},ContextCompat.getMainExecutor(this))}
- private fun takePhoto(){if(!::imageCapture.isInitialized)return;val name="SC_"+SimpleDateFormat("yyyyMMdd_HHmmss",Locale.US).format(System.currentTimeMillis())+".jpg";val values=ContentValues().apply{put(MediaStore.MediaColumns.DISPLAY_NAME,name);put(MediaStore.MediaColumns.MIME_TYPE,"image/jpeg");put(MediaStore.Images.Media.RELATIVE_PATH,"Pictures/SamsungCamera")};val opts=ImageCapture.OutputFileOptions.Builder(contentResolver,MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values).build();imageCapture.takePicture(opts,executor,object:ImageCapture.OnImageSavedCallback{override fun onImageSaved(r:ImageCapture.OutputFileResults){runOnUiThread{Toast.makeText(this@MainActivity,"Photo saved",Toast.LENGTH_SHORT).show()}};override fun onError(e:ImageCaptureException){runOnUiThread{Toast.makeText(this@MainActivity,e.message?: "Capture failed",Toast.LENGTH_LONG).show()}}})}
- override fun onDestroy(){super.onDestroy();executor.shutdown()}
+    private lateinit var preview: PreviewView
+    private lateinit var zoomLabel: TextView
+    private lateinit var captureButton: TextView
+    private lateinit var modePhoto: TextView
+    private lateinit var modeVideo: TextView
+    private lateinit var provider: ProcessCameraProvider
+    private lateinit var imageCapture: ImageCapture
+    private lateinit var videoCapture: VideoCapture<Recorder>
+    private var camera: Camera? = null
+    private var recording: Recording? = null
+    private var isVideoMode = false
+    private var isRecording = false
+    private var torchEnabled = false
+    private var lensFacing = CameraSelector.LENS_FACING_BACK
+    private var zoomRatio = 1f
+    private var minZoom = 1f
+    private var maxZoom = 1f
+    private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        if (result[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            startCamera()
+        } else {
+            Toast.makeText(this, "Camera permission is needed to use the camera.", Toast.LENGTH_LONG).show()
+            finish()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.statusBarColor = Color.BLACK
+        window.navigationBarColor = Color.BLACK
+        window.decorView.systemUiVisibility = 0
+        buildCameraUi()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            startCamera()
+        } else {
+            permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+        }
+    }
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
+    private fun label(value: String, size: Float, color: Int = Color.WHITE): TextView =
+        TextView(this).apply {
+            text = value
+            textSize = size
+            setTextColor(color)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+        }
+
+    private fun pill(color: Int, stroke: Int = Color.TRANSPARENT): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(30).toFloat()
+            setColor(color)
+            if (stroke != Color.TRANSPARENT) setStroke(dp(1), stroke)
+        }
+
+    private fun buildCameraUi() {
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        preview = PreviewView(this).apply {
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        }
+        root.addView(preview, FrameLayout.LayoutParams(-1, -1))
+
+        val top = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0x99000000.toInt(), 0x00000000)
+            )
+        }
+        val flash = label("⚡", 23f)
+        flash.setOnClickListener {
+            torchEnabled = !torchEnabled
+            camera?.cameraControl?.enableTorch(torchEnabled && lensFacing == CameraSelector.LENS_FACING_BACK)
+            flash.alpha = if (torchEnabled) 1f else .65f
+        }
+        top.addView(flash, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val spacer = View(this)
+        top.addView(spacer, LinearLayout.LayoutParams(0, 1, 1f))
+        val settings = label("⋮", 27f)
+        settings.setOnClickListener {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Camera settings")
+                .setItems(arrayOf("Photo quality: Maximum", "Save location: Pictures/SamsungCamera", "About Samsung Camera")) { _, index ->
+                    val msg = when (index) {
+                        0 -> "CameraX maximum-quality photo capture"
+                        1 -> "Photos and videos save to Pictures/SamsungCamera"
+                        else -> "Samsung Camera • CameraX"
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                }.show()
+        }
+        top.addView(settings, LinearLayout.LayoutParams(dp(48), dp(48)))
+        root.addView(top, FrameLayout.LayoutParams(-1, dp(72), Gravity.TOP))
+
+        val bottom = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(8), dp(18), dp(8), dp(22))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.BOTTOM_TOP,
+                intArrayOf(Color.BLACK, 0xEE000000.toInt(), 0x00000000)
+            )
+        }
+        val zoomRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            background = pill(0x77000000)
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+        }
+        listOf(1f, 2f, 5f).forEach { factor ->
+            val button = label(if (factor == 1f) "1×" else "${factor.toInt()}×", 14f)
+            button.setPadding(dp(16), dp(10), dp(16), dp(10))
+            button.setOnClickListener { setZoom(factor) }
+            zoomRow.addView(button)
+        }
+        zoomLabel = label("1.0×", 12f, 0xFFFFD54F.toInt())
+        zoomLabel.setPadding(dp(12), dp(8), dp(12), dp(8))
+        zoomRow.addView(zoomLabel)
+        bottom.addView(zoomRow, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(18) })
+
+        val modes = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(16))
+        }
+        modePhoto = label("PHOTO", 13f, 0xFFFFD54F.toInt())
+        modeVideo = label("VIDEO", 13f, 0xFFDDDDDD.toInt())
+        listOf(modePhoto, modeVideo).forEach {
+            it.setPadding(dp(22), dp(8), dp(22), dp(8))
+            modes.addView(it)
+        }
+        modePhoto.setOnClickListener { setMode(false) }
+        modeVideo.setOnClickListener { setMode(true) }
+        bottom.addView(modes)
+
+        val controls = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), 0, dp(18), 0)
+        }
+        val gallery = label("▧", 25f)
+        gallery.background = pill(0xFF262626.toInt(), 0xFF777777.toInt())
+        gallery.setOnClickListener {
+            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW)
+                .setDataAndType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*")
+            try { startActivity(intent) } catch (_: Exception) {
+                Toast.makeText(this@MainActivity, "No gallery app found", Toast.LENGTH_SHORT).show()
+            }
+        }
+        controls.addView(gallery, LinearLayout.LayoutParams(dp(52), dp(52)))
+        controls.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+
+        captureButton = label("●", 43f)
+        captureButton.setTextColor(Color.WHITE)
+        captureButton.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.TRANSPARENT)
+            setStroke(dp(4), Color.WHITE)
+        }
+        captureButton.setPadding(dp(7), dp(7), dp(7), dp(7))
+        captureButton.setOnClickListener { if (isVideoMode) toggleRecording() else takePhoto() }
+        controls.addView(captureButton, LinearLayout.LayoutParams(dp(78), dp(78)))
+
+        controls.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        val flip = label("↻", 27f)
+        flip.background = pill(0xFF262626.toInt())
+        flip.setOnClickListener { switchCamera() }
+        controls.addView(flip, LinearLayout.LayoutParams(dp(52), dp(52)))
+        bottom.addView(controls)
+        bottom.addView(label("Samsung Camera", 11f, 0xFF999999.toInt()).apply {
+            setPadding(0, dp(12), 0, 0)
+        })
+        root.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+
+        val focusMarker = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(2), 0xFFFFD54F.toInt())
+            }
+            visibility = View.GONE
+        }
+        val markerParams = FrameLayout.LayoutParams(dp(64), dp(64), Gravity.TOP or Gravity.START)
+        root.addView(focusMarker, markerParams)
+
+        val detector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                setZoom(zoomRatio * detector.scaleFactor)
+                return true
+            }
+        })
+        var downX = 0f
+        var downY = 0f
+        preview.setOnTouchListener { _, event ->
+            detector.onTouchEvent(event)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { downX = event.x; downY = event.y }
+                MotionEvent.ACTION_UP -> {
+                    val moved = kotlin.math.hypot(event.x - downX, event.y - downY)
+                    if (!detector.isInProgress && moved < dp(18) && event.y < preview.height - dp(210)) {
+                        focusAt(event.x, event.y)
+                        markerParams.leftMargin = (event.x - dp(32)).toInt()
+                        markerParams.topMargin = (event.y - dp(32)).toInt()
+                        focusMarker.layoutParams = markerParams
+                        focusMarker.visibility = View.VISIBLE
+                        focusMarker.postDelayed({ focusMarker.visibility = View.GONE }, 900)
+                    }
+                }
+            }
+            true
+        }
+        setContentView(root)
+    }
+
+    private fun setMode(video: Boolean) {
+        if (isRecording) return
+        isVideoMode = video
+        modePhoto.setTextColor(if (video) 0xFFDDDDDD.toInt() else 0xFFFFD54F.toInt())
+        modeVideo.setTextColor(if (video) 0xFFFFD54F.toInt() else 0xFFDDDDDD.toInt())
+        captureButton.text = if (video) "●" else "●"
+        captureButton.setTextColor(if (video) 0xFFFF5252.toInt() else Color.WHITE)
+    }
+
+    private fun startCamera() {
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            try {
+                provider = future.get()
+                val previewUseCase = Preview.Builder().build().also { it.setSurfaceProvider(preview.surfaceProvider) }
+                imageCapture = ImageCapture.Builder()
+                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                    .setFlashMode(if (torchEnabled) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF)
+                    .build()
+                val recorder = Recorder.Builder()
+                    .setQualitySelector(QualitySelector.from(Quality.HD, androidx.camera.video.FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
+                    .build()
+                videoCapture = VideoCapture.withOutput(recorder)
+                provider.unbindAll()
+                camera = provider.bindToLifecycle(
+                    this,
+                    CameraSelector.Builder().requireLensFacing(lensFacing).build(),
+                    previewUseCase, imageCapture, videoCapture
+                )
+                val state = camera!!.cameraInfo.zoomState.value
+                minZoom = state?.minZoomRatio ?: 1f
+                maxZoom = state?.maxZoomRatio ?: 1f
+                setZoom(zoomRatio)
+                camera?.cameraControl?.enableTorch(torchEnabled && lensFacing == CameraSelector.LENS_FACING_BACK)
+            } catch (e: Exception) {
+                Toast.makeText(this, "Unable to start camera: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun setZoom(value: Float) {
+        zoomRatio = value.coerceIn(minZoom, maxZoom)
+        camera?.cameraControl?.setZoomRatio(zoomRatio)
+        zoomLabel.text = String.format(Locale.US, "%.1f×", zoomRatio)
+    }
+
+    private fun focusAt(x: Float, y: Float) {
+        val point: MeteringPoint = preview.meteringPointFactory.createPoint(x, y)
+        val action = FocusMeteringAction.Builder(point)
+            .setAutoCancelDuration(3, TimeUnit.SECONDS)
+            .build()
+        camera?.cameraControl?.startFocusAndMetering(action)
+    }
+
+    private fun takePhoto() {
+        if (!::imageCapture.isInitialized || isRecording) return
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "SC_$stamp.jpg")
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SamsungCamera")
+        }
+        val options = ImageCapture.OutputFileOptions.Builder(
+            contentResolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
+        ).build()
+        imageCapture.takePicture(options, executor, object : ImageCapture.OnImageSavedCallback {
+            override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                runOnUiThread { Toast.makeText(this@MainActivity, "Photo saved to Pictures/SamsungCamera", Toast.LENGTH_SHORT).show() }
+            }
+            override fun onError(error: ImageCaptureException) {
+                runOnUiThread { Toast.makeText(this@MainActivity, error.localizedMessage ?: "Photo capture failed", Toast.LENGTH_LONG).show() }
+            }
+        })
+    }
+
+    private fun toggleRecording() {
+        if (isRecording) {
+            recording?.stop()
+            recording = null
+            isRecording = false
+            captureButton.text = "●"
+            captureButton.setTextColor(0xFFFF5252.toInt())
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            Toast.makeText(this, "Allow microphone permission, then tap record again.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "SC_$stamp.mp4")
+            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.RELATIVE_PATH, "Pictures/SamsungCamera")
+        }
+        val output = MediaStoreOutputOptions.Builder(contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+            .setContentValues(values).build()
+        var pending = videoCapture.output.prepareRecording(this, output).withAudioEnabled()
+        recording = pending.start(ContextCompat.getMainExecutor(this)) { event ->
+            if (event is VideoRecordEvent.Start) {
+                isRecording = true
+                runOnUiThread { captureButton.text = "■"; captureButton.setTextColor(0xFFFF5252.toInt()) }
+            } else if (event is VideoRecordEvent.Finalize) {
+                isRecording = false
+                recording = null
+                runOnUiThread {
+                    captureButton.text = "●"
+                    captureButton.setTextColor(0xFFFF5252.toInt())
+                    if (!event.hasError()) Toast.makeText(this, "Video saved to Pictures/SamsungCamera", Toast.LENGTH_LONG).show()
+                    else Toast.makeText(this, "Video recording failed: ${event.error}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun switchCamera() {
+        if (isRecording) return
+        lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+        zoomRatio = 1f
+        torchEnabled = false
+        startCamera()
+    }
+
+    override fun onDestroy() {
+        recording?.stop()
+        executor.shutdown()
+        super.onDestroy()
+    }
 }
