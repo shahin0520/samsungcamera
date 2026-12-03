@@ -460,7 +460,7 @@ class MainActivity : ComponentActivity() {
 
         if (requestedZoom > 1.05f) {
             val resetFuture = camera?.cameraControl?.setZoomRatio(1f)
-            if (resetFuture != null) resetFuture.addListener(captureAtCurrentSensorFrame, ContextCompat.getMainExecutor(this))
+            if (resetFuture != null) resetFuture.addListener({ captureAtCurrentSensorFrame() }, ContextCompat.getMainExecutor(this))
             else captureAtCurrentSensorFrame()
         } else captureAtCurrentSensorFrame()
     }
