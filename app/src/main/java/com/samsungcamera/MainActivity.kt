@@ -9,6 +9,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.BitmapRegionDecoder
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -31,6 +33,8 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.MeteringPoint
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.MediaStoreOutputOptions
 import androidx.camera.video.Quality
@@ -354,6 +358,11 @@ class MainActivity : ComponentActivity() {
                 provider = future.get()
                 val previewUseCase = Preview.Builder().build().also { it.setSurfaceProvider(preview.surfaceProvider) }
                 imageCapture = ImageCapture.Builder()
+                    .setResolutionSelector(
+                        ResolutionSelector.Builder()
+                            .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                            .build()
+                    )
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                     .setJpegQuality(98)
                     .build()
@@ -399,31 +408,105 @@ class MainActivity : ComponentActivity() {
 
     private fun takePhoto() {
         if (!::imageCapture.isInitialized || isRecording) return
+        val requestedZoom = zoomRatio.coerceAtLeast(1f)
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
-        val tempFile = File(cacheDir, "portrait_${stamp}.jpg")
+        val tempFile = File(cacheDir, "capture_${stamp}.jpg")
         val options = ImageCapture.OutputFileOptions.Builder(tempFile).build()
         captureButton.isEnabled = false
-        Toast.makeText(this, if (isPortraitMode) "Taking portrait photo…" else "Capturing photo…", Toast.LENGTH_SHORT).show()
-        imageCapture.takePicture(options, ContextCompat.getMainExecutor(this),
-            object : ImageCapture.OnImageSavedCallback {
-                override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                    if (isPortraitMode) processPortrait(tempFile, stamp)
-                    else executor.execute {
-                        val uri = publishPhoto(tempFile, stamp)
-                        tempFile.delete()
-                        runOnUiThread {
-                            captureButton.isEnabled = true
-                            Toast.makeText(this@MainActivity,
-                                if (uri != null) "Photo saved to Pictures/SamsungCamera" else "Could not save photo",
-                                Toast.LENGTH_LONG).show()
+        Toast.makeText(this, if (requestedZoom > 1.05f) "Capturing full sensor frame for ${requestedZoom.toInt()}× detail crop…" else if (isPortraitMode) "Taking portrait photo…" else "Capturing photo…", Toast.LENGTH_SHORT).show()
+
+        val captureAtCurrentSensorFrame = {
+            imageCapture.takePicture(options, ContextCompat.getMainExecutor(this),
+                object : ImageCapture.OnImageSavedCallback {
+                    override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                        camera?.cameraControl?.setZoomRatio(requestedZoom)
+                        executor.execute {
+                            val outputFile = try {
+                                if (requestedZoom > 1.05f) cropZoomPhoto(tempFile, stamp, requestedZoom) else tempFile
+                            } catch (e: Exception) {
+                                null
+                            }
+                            if (outputFile == null) {
+                                tempFile.delete()
+                                runOnUiThread {
+                                    captureButton.isEnabled = true
+                                    Toast.makeText(this@MainActivity, "Zoom processing failed; please try again.", Toast.LENGTH_LONG).show()
+                                }
+                                return@execute
+                            }
+                            if (outputFile !== tempFile) tempFile.delete()
+                            runOnUiThread {
+                                if (isPortraitMode) processPortrait(outputFile, stamp)
+                                else executor.execute {
+                                    val uri = publishPhoto(outputFile, stamp)
+                                    outputFile.delete()
+                                    runOnUiThread {
+                                        captureButton.isEnabled = true
+                                        Toast.makeText(this@MainActivity,
+                                            if (uri != null) "Photo saved to Pictures/SamsungCamera" else "Could not save photo",
+                                            Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
                         }
                     }
+                    override fun onError(error: ImageCaptureException) {
+                        camera?.cameraControl?.setZoomRatio(requestedZoom)
+                        captureButton.isEnabled = true
+                        Toast.makeText(this@MainActivity, error.localizedMessage ?: "Photo capture failed", Toast.LENGTH_LONG).show()
+                    }
+                })
+        }
+
+        if (requestedZoom > 1.05f) {
+            val resetFuture = camera?.cameraControl?.setZoomRatio(1f)
+            if (resetFuture != null) resetFuture.addListener(captureAtCurrentSensorFrame, ContextCompat.getMainExecutor(this))
+            else captureAtCurrentSensorFrame()
+        } else captureAtCurrentSensorFrame()
+    }
+
+    /**
+     * Capture at 1×, then read only the central sensor region for the selected zoom.
+     * This avoids asking the camera pipeline to digitally enlarge the preview crop before
+     * JPEG encoding. The output retains the real pixels available in that sensor region.
+     */
+    private fun cropZoomPhoto(source: File, stamp: String, zoom: Float): File {
+        val decoder = BitmapRegionDecoder.newInstance(source.absolutePath, false)
+            ?: throw IllegalStateException("Cannot read camera image")
+        try {
+            val width = decoder.width
+            val height = decoder.height
+            val cropWidth = (width / zoom).toInt().coerceAtLeast(1)
+            val cropHeight = (height / zoom).toInt().coerceAtLeast(1)
+            val left = (width - cropWidth) / 2
+            val top = (height - cropHeight) / 2
+            val region = Rect(left, top, left + cropWidth, top + cropHeight)
+            val bitmap = decoder.decodeRegion(region, BitmapFactory.Options())
+                ?: throw IllegalStateException("Cannot crop camera image")
+            val orientation = ExifInterface(source.absolutePath)
+                .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            val degrees = when (orientation) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+            val oriented = if (degrees == 0f) bitmap else {
+                val matrix = Matrix().apply { postRotate(degrees) }
+                Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+                    .also { if (it !== bitmap) bitmap.recycle() }
+            }
+            val output = File(cacheDir, "zoom_${stamp}.jpg")
+            FileOutputStream(output).use { stream ->
+                if (!oriented.compress(Bitmap.CompressFormat.JPEG, 98, stream)) {
+                    throw IllegalStateException("Could not encode zoom image")
                 }
-                override fun onError(error: ImageCaptureException) {
-                    captureButton.isEnabled = true
-                    Toast.makeText(this@MainActivity, error.localizedMessage ?: "Photo capture failed", Toast.LENGTH_LONG).show()
-                }
-            })
+            }
+            oriented.recycle()
+            return output
+        } finally {
+            decoder.recycle()
+        }
     }
 
     private fun processPortrait(file: File, stamp: String) {
