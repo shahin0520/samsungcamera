@@ -324,18 +324,15 @@ class MainActivity : ComponentActivity() {
         updateBlurPanel()
     }
 
-    private val isVideoMode: Boolean get() = isVideo
-
-    private var isVideo = false
     private fun setMode(mode: Int) {
         if (isRecording) return
-        isVideo = mode == 2
+        isVideoMode = mode == 2
         isPortraitMode = mode == 1
         modePhoto.setTextColor(if (mode == 0) 0xFFFFD54F.toInt() else 0xFFDDDDDD.toInt())
         modePortrait.setTextColor(if (mode == 1) 0xFFFFD54F.toInt() else 0xFFDDDDDD.toInt())
         modeVideo.setTextColor(if (mode == 2) 0xFFFFD54F.toInt() else 0xFFDDDDDD.toInt())
         blurPanelVisibility()
-        captureButton.setTextColor(if (isVideo) 0xFFFF5252.toInt() else Color.WHITE)
+        captureButton.setTextColor(if (isVideoMode) 0xFFFF5252.toInt() else Color.WHITE)
     }
 
     private fun blurPanelVisibility() {
