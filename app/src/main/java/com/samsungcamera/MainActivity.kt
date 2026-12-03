@@ -9,11 +9,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
-import android.os.Environment
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.MotionEvent
@@ -333,7 +331,6 @@ class MainActivity : ComponentActivity() {
         if (isRecording) return
         isVideo = mode == 2
         isPortraitMode = mode == 1
-        isVideoMode = isVideo
         modePhoto.setTextColor(if (mode == 0) 0xFFFFD54F.toInt() else 0xFFDDDDDD.toInt())
         modePortrait.setTextColor(if (mode == 1) 0xFFFFD54F.toInt() else 0xFFDDDDDD.toInt())
         modeVideo.setTextColor(if (mode == 2) 0xFFFFD54F.toInt() else 0xFFDDDDDD.toInt())
