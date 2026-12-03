@@ -65,6 +65,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var modeVideo: TextView
     private lateinit var blurLabel: TextView
     private lateinit var blurSeek: SeekBar
+    private lateinit var blurPanel: LinearLayout
+    private lateinit var zoomRow: LinearLayout
     private lateinit var provider: ProcessCameraProvider
     private lateinit var imageCapture: ImageCapture
     private lateinit var videoCapture: VideoCapture<Recorder>
@@ -161,17 +163,10 @@ class MainActivity : ComponentActivity() {
         val settings = label("⋮", 27f)
         settings.setOnClickListener {
             android.app.AlertDialog.Builder(this)
-                .setTitle("Camera settings")
-                .setItems(arrayOf("Photo quality: Maximum", "Portrait: AI subject separation", "Zoom: hardware-supported digital zoom", "Save to Pictures/SamsungCamera", "About")) { _, index ->
-                    val msg = when (index) {
-                        0 -> "Maximum-quality CameraX capture"
-                        1 -> "Portrait background blur is processed after capture using on-device ML Kit."
-                        2 -> "Zoom is limited by the camera hardware. 5x is digital zoom."
-                        3 -> "Photos and videos are saved in Pictures/SamsungCamera"
-                        else -> "S26-inspired UI • Version 2.0"
-                    }
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                }.show()
+                .setTitle("About this camera")
+                .setMessage("Photo capture uses maximum-quality CameraX mode. Portrait blur is processed after capture on this phone. Zoom is digital and limited by the camera hardware; it cannot create true optical 5× zoom. Photos and videos are saved in Pictures/SamsungCamera.")
+                .setPositiveButton("OK", null)
+                .show()
         }
         top.addView(settings, LinearLayout.LayoutParams(dp(48), dp(48)))
         root.addView(top, FrameLayout.LayoutParams(-1, dp(68), Gravity.TOP))
@@ -180,11 +175,10 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(10), dp(16), dp(10), dp(20))
-            background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
-                intArrayOf(Color.BLACK, 0xE6000000.toInt(), 0x00000000))
+            setBackgroundColor(0xFF080808.toInt())
         }
 
-        val zoomRow = LinearLayout(this).apply {
+        zoomRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER
             background = pill(0x99000000.toInt(), 0x33FFFFFF)
             setPadding(dp(5), dp(4), dp(5), dp(4))
@@ -192,7 +186,11 @@ class MainActivity : ComponentActivity() {
         listOf(1f, 2f, 3f, 5f).forEach { factor ->
             val button = label(if (factor == 1f) "1×" else "${factor.toInt()}×", 14f)
             button.setPadding(dp(15), dp(10), dp(15), dp(10))
-            button.setOnClickListener { setZoom(factor) }
+            button.alpha = if (factor > maxZoom) 0.35f else 1f
+            button.setOnClickListener {
+                if (factor > maxZoom) Toast.makeText(this, "This camera lens supports up to ${String.format(Locale.US, "%.1f", maxZoom)}× zoom.", Toast.LENGTH_SHORT).show()
+                setZoom(factor)
+            }
             zoomRow.addView(button)
         }
         zoomLabel = label("1.0×", 12f, 0xFFFFD54F.toInt())
@@ -201,8 +199,8 @@ class MainActivity : ComponentActivity() {
         bottom.addView(zoomRow, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(12) })
 
         val modes = LinearLayout(this).apply { gravity = Gravity.CENTER; setPadding(0, dp(2), 0, dp(8)) }
-        modePhoto = label("PHOTO", 12f, 0xFFDDDDDD.toInt())
-        modePortrait = label("PORTRAIT", 12f, 0xFFFFD54F.toInt())
+        modePhoto = label("PHOTO", 12f, 0xFFFFD54F.toInt())
+        modePortrait = label("PORTRAIT", 12f, 0xFFDDDDDD.toInt())
         modeVideo = label("VIDEO", 12f, 0xFFDDDDDD.toInt())
         listOf(modePhoto, modePortrait, modeVideo).forEach {
             it.setPadding(dp(16), dp(10), dp(16), dp(10))
@@ -213,7 +211,7 @@ class MainActivity : ComponentActivity() {
         modeVideo.setOnClickListener { setMode(2) }
         bottom.addView(modes)
 
-        val blurPanel = LinearLayout(this).apply {
+        blurPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(8), dp(14), dp(6))
             background = pill(0xAA101010.toInt(), 0x33FFFFFF)
@@ -227,6 +225,7 @@ class MainActivity : ComponentActivity() {
         strong.setOnClickListener { blurStyle = 1; updateBlurLabel() }
         blurHeader.addView(natural)
         blurHeader.addView(strong)
+        blurPanel.visibility = View.GONE
         blurPanel.addView(blurHeader)
         blurSeek = SeekBar(this).apply {
             max = 100
@@ -322,6 +321,7 @@ class MainActivity : ComponentActivity() {
         }
         setContentView(root)
         updateBlurPanel()
+        blurPanelVisibility()
     }
 
     private fun setMode(mode: Int) {
@@ -336,7 +336,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun blurPanelVisibility() {
-        // The blur controls remain visible so the selected portrait look is ready when Portrait is chosen.
+        if (::blurPanel.isInitialized) blurPanel.visibility = if (isPortraitMode) View.VISIBLE else View.GONE
         updateBlurLabel()
     }
 
@@ -381,6 +381,14 @@ class MainActivity : ComponentActivity() {
         zoomRatio = value.coerceIn(minZoom, maxZoom)
         camera?.cameraControl?.setZoomRatio(zoomRatio)
         zoomLabel.text = String.format(Locale.US, "%.1f×", zoomRatio)
+        if (::zoomRow.isInitialized) {
+            for (i in 0 until min(4, zoomRow.childCount)) {
+                val item = zoomRow.getChildAt(i) as? TextView ?: continue
+                val factor = when (i) { 0 -> 1f; 1 -> 2f; 2 -> 3f; else -> 5f }
+                item.setTextColor(if (kotlin.math.abs(zoomRatio - factor) < 0.15f) 0xFFFFD54F.toInt() else Color.WHITE)
+                item.alpha = if (factor > maxZoom) 0.35f else 1f
+            }
+        }
     }
 
     private fun focusAt(x: Float, y: Float) {
